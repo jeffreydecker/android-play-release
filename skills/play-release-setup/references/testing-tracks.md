@@ -52,6 +52,19 @@ The service account's **Release apps to testing tracks** permission covers close
 nothing changes in play-console.md. The workflow refuses `production`, `beta` (open testing,
 which anyone can join) and `internalsharing`.
 
+**Pre-releases from a separate branch (such as `2.0-rc.1` while `1.6.x` is on `internal`).**
+Pre-release tags (`vX.Y[.Z]-(alpha|beta|rc).N`) can be cut from any pushed branch and pointed at
+a closed testing track in `distribution/tracks`. That leaves `main` and `internal` free for
+hotfixes. Keep in mind that a tester opted into `internal` does not receive closed-track builds,
+and that Play always delivers the highest `versionCode` across every track a user belongs to
+(so keep hotfix smoke testers off a higher-versioned pre-release track).
+
+**Rapid branch previews without Play review or `versionCode` consumption.** Set up the optional
+**Firebase App Distribution** workflow (`firebase-distribute.yml`, see
+[firebase-app-distribution.md](firebase-app-distribution.md)). It pushes APK or AAB builds
+from any branch directly to testers in **Firebase App Tester**, and an APK flavor with an
+`applicationIdSuffix` (such as `.beta`) installs side by side with the Play Store release.
+
 **One build, a few people, right now, with no versionCode spent.** That is internal app sharing,
 which this pipeline does not automate. Uploading a bundle there gives a download link for up to
 100 people, valid for 60 days. Version codes need not be new, and Play re-signs the build with

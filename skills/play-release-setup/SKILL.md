@@ -1,24 +1,31 @@
 ---
 name: play-release-setup
-description: Set up automated Google Play releases for an Android app on GitHub Actions - signed release builds, a version derived from one line in the build file, a workflow that uploads to the internal track when a v* tag is pushed, and the one-time Play Console and secrets hand-off. Use when the user wants to automate Play Store uploads, set up release CI for an Android app, or configure release signing in Gradle.
+description: Set up automated Google Play and Firebase App Tester releases for an Android app on GitHub Actions - signed release builds, a version derived from one line in the build file (with pre-release slots), a workflow that uploads stable and pre-release v* tags to internal or closed Play tracks, optional Firebase App Distribution from any branch, and the console and secrets hand-off. Use when the user wants to automate Play Store uploads, set up release CI for an Android app, or configure release signing in Gradle.
 ---
 
 # Play release setup
 
-Adds a tag-driven release pipeline to an Android repo:
+Adds a release pipeline to an Android repo:
 
 - **Signing** in Gradle, from a gitignored `keystore.properties` locally or environment variables
   in CI.
-- **One version literal.** `appVersionName` in the build file, with `versionCode` derived from it,
-  so the two cannot drift.
-- **A workflow** that runs on a `v*` tag: checks the tag against the build file, builds and signs
-  the bundle, and uploads it with release notes to the Play testing tracks named in
-  `distribution/tracks`, the **internal** track unless a release says otherwise.
-- **Docs and a hand-off** covering what only the user can do: secrets and Play Console.
+- **One version literal.** `appVersionName` in the build file, with `versionCode` derived from it
+  (including pre-release slots for `alpha`, `beta`, and `rc`), so the two cannot drift.
+- **A Play workflow** that runs on a `v*` tag: checks the tag against the build file (requiring
+  stable tags on the default branch and allowing pre-release tags on any pushed branch), builds
+  and signs the bundle, and uploads it with release notes to the Play testing tracks named in
+  `distribution/tracks` (`internal` unless a release says otherwise).
+- **An optional Firebase App Distribution workflow** (`workflow_dispatch`) for distributing APK or
+  AAB builds from any branch to testers via **Firebase App Tester** without touching Play
+  `versionCode`s.
+- **Docs and a hand-off** covering what only the user can do: secrets, Play Console, and Firebase
+  Console.
 
-Templates are in `templates/`. Read `references/play-console.md` and
-`references/troubleshooting.md` before the hand-off; they hold what first releases actually
-trip on. `references/testing-tracks.md` explains how to send a release to specific testers.
+Templates are in `templates/`. Read `references/play-console.md`,
+`references/troubleshooting.md`, and (when setting up Firebase App Distribution)
+`references/firebase-app-distribution.md` before the hand-off; they hold what first releases
+actually trip on. `references/testing-tracks.md` explains how to send a release to specific
+testers.
 
 ## Ground rules
 
@@ -161,6 +168,15 @@ in `fastlane/metadata/android/<locale>/changelogs/` or `src/main/play/release-no
 `distribution/whatsnew/`. If `.github/workflows/release.yml` exists and does something else, ask
 before overwriting it; the `play-release` skill expects the new workflow at that path.
 
+**Updating an existing setup.** If the repository already has a pipeline from an earlier version
+of `play-release-setup` (recognizable by `appVersionName`, `printVersionName`, and
+`.github/workflows/release.yml`), update it in place rather than treating it as conflicting
+third-party automation: migrate the Gradle version block to the pre-release-capable formula
+(verifying the next derived `versionCode` is strictly above the highest uploaded Play code), add
+`Verify the tag and branch` / `Read the release tracks` in `.github/workflows/release.yml` and
+`distribution/tracks` if missing, and/or add `.github/workflows/firebase-distribute.yml` and
+update `RELEASING.md`.
+
 ### The version questions only the user can answer
 
 Play remembers every `versionCode` ever uploaded, and the repo does not. Ask the user two things:
@@ -175,20 +191,41 @@ Play remembers every `versionCode` ever uploaded, and the repo does not. Ask the
 If the app has never been uploaded to Play, the first release must be done by hand in Play
 Console. Say so now; the API cannot create an app or publish to a never-published app.
 
+### Release channels
+
+Explain how Play targets testers by track (`distribution/tracks`, starting as `internal`, with
+closed tracks for narrower groups or non-default-branch pre-releases) and ask whether the user
+also wants the optional **Firebase App Distribution (App Tester)** workflow
+(`.github/workflows/firebase-distribute.yml`) for rapid branch testing without burning Play
+`versionCode`s or waiting on Play review. If enabled, ask for:
+
+- the Gradle variant and task (`assemble<Variant>` for an APK is recommended, especially for a
+  separate `.beta`/`.dev` `applicationIdSuffix` flavor, or `bundle<Variant>` for an AAB if
+  Firebase is linked to Google Play)
+- the default tester group alias(es) (comma-separated slugs, e.g. `internal-testers`)
+- whether the distributed variant uses release signing (requiring `KEYSTORE_*` secrets in the
+  Firebase environment) or debug/separate preview signing (no Play upload key needed)
+- the Firebase GitHub Environment name (defaults to `firebase`, or repository secrets if the
+  repo cannot use environments)
+
 ## 2. Plan the version scheme and confirm
 
-`appVersionName` must be `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` with minor and patch under 100.
-Keep the current name if it fits. Otherwise propose the nearest valid one and ask.
+`appVersionName` must be `MAJOR.MINOR`, `MAJOR.MINOR.PATCH`, `MAJOR.MINOR-(alpha|beta|rc).N`, or
+`MAJOR.MINOR.PATCH-(alpha|beta|rc).N`, with minor and patch under 100 and `N` starting at 1
+(`alpha`: `1..30` → slots `1..30`, `beta`: `1..30` → `31..60`, `rc`: `1..38` → `61..98`, stable →
+`99`). Keep the current name if it fits. Otherwise propose the nearest valid one and ask.
 
-The derived code is `versionCodeBase + major * 10000 + minor * 100 + patch`. What matters is the
-lowest code the next release can get:
+The derived code is
+`versionCodeBase + major * 1_000_000 + minor * 10_000 + patch * 100 + prereleaseSlot`. What
+matters is the lowest code the next release can get:
 
-- if the current name has been uploaded, the next release is at least its next patch, so take
-  the derived code of that patch
+- if the current name has been uploaded, the next release is at least its next patch (or next
+  pre-release slot if the user is cutting a pre-release), so take the derived code of that next
+  version
 - if it has not, the next release may be the current name itself, so take its derived code
 
 Set `versionCodeBase = 0` if that code is above the highest uploaded one. Otherwise set it to the
-smallest multiple of 1,000,000 above the highest uploaded code. Check the result stays below
+smallest multiple of 10,000,000 above the highest uploaded code. Check the result stays below
 Play's ceiling of 2,100,000,000.
 
 Tell the user plainly: the first release under the new scheme may jump the code sharply, and that
@@ -197,15 +234,18 @@ is permanent, because Play never accepts a lower code again.
 Then show the user the plan in one message and wait for confirmation:
 
 - the module's Gradle path and directory, the variant, package name, and bundle task
-- the version name, the base, and the code the next release will get
+- the version name, the base, and the code the next release will get (plus how pre-release codes
+  will be derived)
 - which existing blocks will be replaced (signing, version, and any flavor or variant API version
   overrides) and which workflow files will be added
 - each ignored file CI will restore, its path, and the secret it comes from
-- the release environment's name, or that the repo will use repository secrets because it can't
-  have one
+- the Play release environment's name, or that the repo will use repository secrets because it
+  can't have one
 - the release notes file, such as `whatsnew-en-US`, and any existing release automation it
   replaces
 - `distribution/tracks`, which starts as `internal`
+- if Firebase App Distribution is enabled: the workflow file, build task, artifact path, default
+  tester group(s), signing approach, and Firebase environment name
 
 ## 3. Apply
 
@@ -239,6 +279,19 @@ that step, with the secret named after the file (`secrets.properties` becomes
 `SECRETS_PROPERTIES`). Then delete the two marker lines. If nothing needs restoring, delete
 everything from one marker to the other.
 
+**Firebase workflow (optional).** If Firebase App Distribution was chosen, copy
+`templates/firebase-distribute.yml` to `.github/workflows/firebase-distribute.yml` and fill in
+`__JAVA_VERSION__`, `__MODULE_PATH__`, `__FIREBASE_BUILD_TASK__`, `__FIREBASE_ARTIFACT_GLOB__`
+(for example `<dir>/build/outputs/apk/<variant>/*.apk` or `<dir>/build/outputs/bundle/<variant>/*.aab`),
+`__FIREBASE_GROUPS__`, and `__DEFAULT_LOCALE__` (the listing's default locale). Fill
+`__FIREBASE_ENVIRONMENT__` with the Firebase environment's name, or delete that line and the
+comment above it when using repository secrets. Handle `__RESTORE_FILES_BEGIN__` through
+`__RESTORE_FILES_END__` for the Firebase variant's ignored files. If the Firebase task uses
+release signing, delete only the `__SIGNING_BEGIN__` / `__SIGNING_END__` and
+`__SIGNING_ENV_BEGIN__` / `__SIGNING_ENV_END__` marker lines; if it builds debug-signed (or has
+no `KEYSTORE_*` secrets), delete everything between each pair of markers. Keep the pinned
+commit SHAs and `firebase-tools@15.38.1`.
+
 **Release notes.** Copy `templates/whatsnew/whatsnew-en-US` to
 `distribution/whatsnew/whatsnew-<locale>`, using the listing's default language from step 1,
 such as `whatsnew-en-GB`.
@@ -253,12 +306,16 @@ releases to the internal track until a bump PR names another. If the repo alread
 delete the `__ENVIRONMENT_BEGIN__` and `__ENVIRONMENT_END__` marker lines, or, without an
 environment, everything from one to the other. Replace `__FILE_SECRET_LINES__` with one line per
 restored file, such as `gh secret set GOOGLE_SERVICES_JSON <flags> < <path>`, or delete it if
-there are none. Link RELEASING.md from the README.
+there are none.
+
+For `__FIREBASE_BEGIN__` through `__FIREBASE_END__`, delete the entire block if Firebase App
+Distribution is not configured; otherwise delete the marker lines and fill
+`__FIREBASE_GROUPS__`, `__FIREBASE_ENVIRONMENT__`, `__FIREBASE_SECRET_FLAGS__` (`-R <owner/repo> --env <firebase-environment>` or `-R <owner/repo>`), `__FIREBASE_SIGNING_SECRET_LINES__` (the four `KEYSTORE_*`/`KEY_*` secret commands, or delete if not needed), and `__FIREBASE_FILE_SECRET_LINES__` (or delete if none), and handle `__FIREBASE_ENVIRONMENT_BEGIN__` / `__FIREBASE_ENVIRONMENT_END__` the same way as `__ENVIRONMENT_BEGIN__` / `__ENVIRONMENT_END__`. Link RELEASING.md from the README.
 
 Nothing may be left unfilled:
 
 ```bash
-grep -rnE '__[A-Z_]+__' .github/workflows/release.yml RELEASING.md <dir>/build.gradle*
+grep -rnE '__[A-Z_]+__' .github/workflows/release.yml .github/workflows/firebase-distribute.yml RELEASING.md <dir>/build.gradle* 2>/dev/null
 ```
 
 must print nothing.
@@ -301,9 +358,15 @@ Do all of this before telling the user it works.
      `find <dir>/build/intermediates -path '*<variant>*' -name AndroidManifest.xml -exec grep -ho 'android:versionCode="[0-9]*"' {} + | sort -u`.
      The packaged manifest reflects variant API overrides, and the merged one may not, so read
      them all. Any other code means an override is still in place.
-   - the tag check from the workflow accepts `v<name>` and rejects any other tag, run as shell
+   - the `Verify the tag and branch` and version-match checks from the workflow accept `v<name>`
+     on the default branch, accept `v<name>-rc.1` on a pushed non-default branch, and reject
+     malformed tags or unpushed commits, run as shell
    - the workflow's `Read the release tracks` step, run as shell from the worktree root with
      `GITHUB_OUTPUT` pointing at a scratch file, writes `tracks=internal`
+   - if `firebase-distribute.yml` uses a different build task or variant (such as `assembleRelease`
+     or `assembleBetaRelease`), run that Gradle task in the clean worktree as well, confirm
+     exactly one file matches `__FIREBASE_ARTIFACT_GLOB__`, and verify `keytool -printcert -jarfile`
+     when that build is signed
 7. **Unsigned fallback.** The same build with no signing variables set must still succeed.
 8. **Scan the merged manifest for permissions and required features.** Libraries add declarations too, so scan
    the merged manifest from this build rather than the source:
@@ -334,11 +397,14 @@ Give the user a checklist of what is left, in this order:
 
 1. **Play service account.** Walk them through `references/play-console.md`. It has the most
    steps and a propagation delay, so it goes first.
-2. **Release environment**, if the repo has one. RELEASING.md has the commands to create it,
-   along with a tag ruleset that limits who can push `v*` tags. These change repository
-   settings. The user runs them, or you run them after an explicit yes. The environment must
-   exist before its secrets can be set.
-3. **Secrets.** The commands from RELEASING.md, filled in, run by the user. Find the keystore
+2. **Firebase App Distribution (if configured).** Walk them through
+   `references/firebase-app-distribution.md` to enable App Distribution, create tester groups,
+   get the Firebase App ID, and create the `Firebase App Distribution Admin` service account key.
+3. **Release environment(s)**, if the repo uses environments (`play`, and `firebase` if
+   configured). RELEASING.md has the commands to create them, along with a tag ruleset that limits
+   who can push `v*` tags. These change repository settings. The user runs them, or you run them
+   after an explicit yes. Each environment must exist before its secrets can be set.
+4. **Secrets.** The commands from RELEASING.md, filled in, run by the user. Find the keystore
    path by asking, or by searching the home directory for `*.jks` / `*.keystore` outside build
    and cache directories. Skip `~/.android/debug.keystore`, which every Android developer has.
    Never run `keytool -list` yourself, because it asks for the keystore password. Always tell
@@ -346,13 +412,13 @@ Give the user a checklist of what is left, in this order:
    fingerprints with the **Upload key certificate** on Play Console's Play app signing page
    (**Protected with Play → Play Store protection → Manage Play app signing**; formerly "App
    integrity") is the actual check. For an app already on Play, they must never generate a new upload key.
-4. **Declarations** from step 4.8, with the troubleshooting.md entry on why they fail the first
+5. **Declarations** from step 4.8, with the troubleshooting.md entry on why they fail the first
    upload. Resolving them before the first tag saves a failed run and a burned versionCode.
-5. **Commit.** Offer to commit on a branch and open a PR. Do it only if they say yes.
-6. **Releasing from now on.** Point to the `play-release` skill if it is installed, and to
-   RELEASING.md otherwise. If some releases should reach only some testers, point to
-   `references/testing-tracks.md`: each group needs its own closed testing track, created once
-   in Play Console.
+6. **Commit.** Offer to commit on a branch and open a PR. Do it only if they say yes.
+7. **Releasing from now on.** Point to the `play-release` skill if it is installed, and to
+   RELEASING.md otherwise. If some releases should reach only some testers (or come from a
+   separate pre-release branch), point to `references/testing-tracks.md`: each group needs its
+   own closed testing track, created once in Play Console.
 
-State what you verified, and what you could not: nothing here has talked to Play yet. The first
-real run is also the first test of the service account and secrets.
+State what you verified, and what you could not: nothing here has talked to Play or Firebase yet.
+The first real run of each workflow is also the first test of its service account and secrets.

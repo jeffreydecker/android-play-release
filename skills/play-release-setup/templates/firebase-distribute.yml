@@ -1,0 +1,121 @@
+name: Distribute to Firebase App Tester
+
+# Builds from any selected branch without creating a git tag or consuming a Play versionCode.
+# Testers receive updates through Google's Firebase App Tester app.
+on:
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: 'Comma-separated Firebase App Distribution tester group aliases'
+        required: true
+        default: '__FIREBASE_GROUPS__'
+        type: string
+      release_notes:
+        description: 'Release notes for testers (leave blank to use distribution/whatsnew or the commit subject)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+# Serializes uploads for the same Firebase app so concurrent dispatches do not race.
+concurrency:
+  group: firebase-distribute
+  cancel-in-progress: false
+
+jobs:
+  distribute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Isolates Firebase credentials from the Play release environment, so a branch build cannot
+    # access the Play service account (or the Play upload key when using a separate preview key).
+    environment: __FIREBASE_ENVIRONMENT__
+
+    steps:
+      # Actions are pinned to commits, not tags, for the same supply-chain guarantee as release.yml.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The upload step runs in this job; leave no token in .git/config for it.
+          persist-credentials: false
+
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '__JAVA_VERSION__'
+
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          # The default 'enhanced' provider is proprietary, and free for private repos only as a
+          # preview. 'basic' is open source, built on the GitHub Actions cache, and free everywhere.
+          cache-provider: basic
+
+      # __RESTORE_FILES_BEGIN__
+      - name: Restore google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          # Gitignored, so neither the file nor its directory survives a fresh checkout.
+          mkdir -p "$(dirname '__GOOGLE_SERVICES_PATH__')"
+          printf '%s' "$GOOGLE_SERVICES_JSON" > '__GOOGLE_SERVICES_PATH__'
+      # __RESTORE_FILES_END__
+
+      # __SIGNING_BEGIN__
+      - name: Restore the signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+      # __SIGNING_END__
+
+      - name: Build artifact
+        # __SIGNING_ENV_BEGIN__
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        # __SIGNING_ENV_END__
+        run: ./gradlew __MODULE_PATH__:__FIREBASE_BUILD_TASK__
+
+      - name: Upload to Firebase App Distribution
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          TESTER_GROUPS: ${{ inputs.groups }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          (
+            umask 077
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/firebase-service-account.json"
+          )
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-service-account.json"
+
+          shopt -s nullglob
+          ARTIFACTS=(__FIREBASE_ARTIFACT_GLOB__)
+          if [ "${#ARTIFACTS[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 artifact matching __FIREBASE_ARTIFACT_GLOB__, found ${#ARTIFACTS[@]}."
+            exit 1
+          fi
+
+          if [ -n "$RELEASE_NOTES" ]; then
+            printf '%s\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/release-notes.txt"
+          elif [ -f "distribution/whatsnew/whatsnew-__DEFAULT_LOCALE__" ]; then
+            cp "distribution/whatsnew/whatsnew-__DEFAULT_LOCALE__" "$RUNNER_TEMP/release-notes.txt"
+          else
+            git log -1 --pretty='%s (%h)' > "$RUNNER_TEMP/release-notes.txt"
+          fi
+
+          npx --yes firebase-tools@15.38.1 appdistribution:distribute "${ARTIFACTS[0]}" \
+            --app "$FIREBASE_APP_ID" \
+            --groups "$TESTER_GROUPS" \
+            --release-notes-file "$RUNNER_TEMP/release-notes.txt"
+
+      - name: Archive the artifact
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: firebase-run-${{ github.run_number }}
+          if-no-files-found: warn
+          # Anyone who can read the repo can download this. Keep it only as long as debugging needs it.
+          retention-days: 14
+          path: __FIREBASE_ARTIFACT_GLOB__

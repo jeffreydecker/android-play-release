@@ -27,20 +27,70 @@ def releaseKeyPassword = signingValue("keyPassword", "KEY_PASSWORD")
 def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
 
 // The one value a release PR edits. versionCode is derived from it so the two can never drift:
-// 1.2.3 -> base + 10203. Play only requires codes to increase, so gaps are harmless - but a
-// published code is retired forever, so versionCodeBase may only ever go up.
+// 1.2.3 -> base + 1020399, 2.0-rc.1 -> base + 2000061. Each version reserves slots 1..98 for
+// pre-releases (alpha.1..30 -> 1..30, beta.1..30 -> 31..60, rc.1..38 -> 61..98) and 99 for the
+// final release, so pre-release builds always sort below the final release. Play only requires
+// codes to increase, so gaps are harmless - but a published code is retired forever, so
+// versionCodeBase may only ever go up.
 def appVersionName = "__VERSION_NAME__"
 def versionCodeBase = __VERSION_CODE_BASE__
 def appVersionCode = {
-    def parts = appVersionName.tokenize(".")
-    if (!(parts.size() in 2..3) || !parts.every { it.isInteger() }) {
-        throw new GradleException("versionName must be MAJOR.MINOR or MAJOR.MINOR.PATCH, was \"$appVersionName\"")
+    def matcher = (appVersionName =~ /^(\d+)\.(\d+)(?:\.(\d+))?(?:-(alpha|beta|rc)\.([1-9]\d*))?$/)
+    if (!matcher.matches()) {
+        throw new GradleException(
+            "versionName must be MAJOR.MINOR[.PATCH] or MAJOR.MINOR[.PATCH]-(alpha|beta|rc).N, " +
+                "was \"$appVersionName\""
+        )
     }
-    def (major, minor, patch) = (0..2).collect { parts[it]?.toInteger() ?: 0 }
-    if (minor >= 100 || patch >= 100) {
+    long major
+    long minor
+    long patch
+    try {
+        major = Long.parseLong(matcher.group(1))
+        minor = Long.parseLong(matcher.group(2))
+        patch = matcher.group(3) ? Long.parseLong(matcher.group(3)) : 0L
+    } catch (NumberFormatException e) {
+        throw new GradleException("version components are out of range in \"$appVersionName\"", e)
+    }
+    if (minor >= 100L || patch >= 100L) {
         throw new GradleException("minor and patch must each stay under 100 to keep versionCode ordered, was \"$appVersionName\"")
     }
-    versionCodeBase + major * 10_000 + minor * 100 + patch
+    def channel = matcher.group(4)
+    long prereleaseNum = 0L
+    if (matcher.group(5)) {
+        try {
+            prereleaseNum = Long.parseLong(matcher.group(5))
+        } catch (NumberFormatException e) {
+            throw new GradleException("pre-release number is out of range in \"$appVersionName\"", e)
+        }
+    }
+    long prereleaseSlot
+    if (channel == null) {
+        prereleaseSlot = 99L
+    } else if (channel == "alpha") {
+        if (prereleaseNum < 1L || prereleaseNum > 30L) {
+            throw new GradleException("alpha pre-release number must be 1..30, was \"$appVersionName\"")
+        }
+        prereleaseSlot = prereleaseNum
+    } else if (channel == "beta") {
+        if (prereleaseNum < 1L || prereleaseNum > 30L) {
+            throw new GradleException("beta pre-release number must be 1..30, was \"$appVersionName\"")
+        }
+        prereleaseSlot = 30L + prereleaseNum
+    } else if (channel == "rc") {
+        if (prereleaseNum < 1L || prereleaseNum > 38L) {
+            throw new GradleException("rc pre-release number must be 1..38, was \"$appVersionName\"")
+        }
+        prereleaseSlot = 60L + prereleaseNum
+    } else {
+        throw new GradleException("Unsupported pre-release channel \"$channel\" in \"$appVersionName\"")
+    }
+    long computedCode = versionCodeBase.toLong() +
+        major * 1_000_000L + minor * 10_000L + patch * 100L + prereleaseSlot
+    if (computedCode < 1L || computedCode > 2_100_000_000L) {
+        throw new GradleException("Derived versionCode $computedCode must be between 1 and 2,100,000,000 for \"$appVersionName\"")
+    }
+    computedCode as int
 }()
 
 // Read by the release workflow to check the pushed tag against the build file, so the check

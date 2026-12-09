@@ -1,11 +1,13 @@
 # android-play-release
 
-Agent skills that set up and run tag-driven Google Play releases for Android apps on GitHub
-Actions.
+Agent skills that set up and run Google Play and Firebase App Tester releases for Android apps
+on GitHub Actions.
 
-You push `v1.2`. CI checks that the tag matches the version in your build file, builds and signs
-the bundle, and uploads it with release notes to the Play internal track, or to a closed testing
-track when a release is meant for specific testers. Promoting to production stays with you.
+You push `v1.2` on `main` (or `v2.0-rc.1` on a release branch). CI checks that the tag matches
+the version in your build file, builds and signs the bundle, and uploads it with release notes
+to the Play internal track, or to a closed testing track when a release is meant for specific
+testers. An optional workflow also pushes branch builds straight to **Firebase App Distribution**
+(**App Tester**) without touching Play `versionCode`s. Promoting to production stays with you.
 
 Two skills:
 
@@ -30,16 +32,22 @@ This pipeline handles your upload key and a Play service account key, so here ar
   without an explicit yes each time. Setup does none of these at all.
 - **It pins third-party actions to commits.** The upload action gets your service account key,
   so a moved tag can't swap in different code.
-- **It uploads to testing tracks only**: internal, or closed tracks you created. Production and
-  open testing are refused. Production is a button you press in Play Console.
+- **It uploads to testing tracks and Firebase App Distribution only**: internal, closed tracks
+  you created, or App Tester. Production and open testing are refused. Production is a button you
+  press in Play Console.
 
 ## Design
 
 - **The version lives in the build file, not the CI run.** `appVersionName` is the only version
-  literal. `versionCode` is derived from it (`1.2.3` → `10203`, plus an optional base for apps
-  that already have high codes). A failed run doesn't use up a version, so re-running is an exact
-  retry. Any tag rebuilds the same version locally. Codes based on the run number, the common
-  alternative, silently reset to 1 if the workflow file is renamed.
+  literal. `versionCode` is derived from it with pre-release slots (`1.2.3` → `1020399`,
+  `2.0-rc.1` → `2000061`, plus an optional base for apps that already have high codes). A failed
+  run doesn't use up a version, so re-running is an exact retry. Any tag rebuilds the same
+  version locally. Codes based on the run number, the common alternative, silently reset to 1 if
+  the workflow file is renamed.
+- **Stable on `main`, pre-releases on branches, rapid previews on App Tester.** Stable `v*` tags
+  must be on the default branch. Pre-release `-(alpha|beta|rc).N` tags can be cut from any pushed
+  branch targeting a closed track in `distribution/tracks`, and `firebase-distribute.yml`
+  dispatches branch builds to Firebase App Tester without burning Play `versionCode`s.
 - **A bump PR before every tag.** The release is reviewed as a diff. The workflow refuses to build
   a tag that disagrees with the build file, and it checks this before the build starts.
 - **Signing that degrades gracefully.** Credentials come from `keystore.properties` locally or
@@ -76,9 +84,11 @@ After setup and the one-time secrets, ask it to *cut a release*.
 
 ## Limitations
 
-- One application module and one package, Android App Bundles only, GitHub-hosted runners.
-- Secrets live in a GitHub Environment that only `v*` tags can use. Private repos on GitHub Free
-  can't have environments, so they fall back to repository secrets.
+- One application module and one package per Play workflow, GitHub-hosted runners. (A Firebase
+  App Distribution preview flavor can use its own `applicationIdSuffix`.)
+- Play secrets live in a GitHub Environment that only `v*` tags can use; optional Firebase
+  Distribution uses a separate `firebase` environment. Private repos on GitHub Free can't have
+  environments, so they fall back to repository secrets.
 - Uploads go to internal or closed testing tracks, chosen per release in `distribution/tracks`
   (see [testing-tracks.md](skills/play-release-setup/references/testing-tracks.md)). Play
   targets testers by track, so each group needs a closed track, created once by hand. Production,
@@ -98,10 +108,10 @@ After setup and the one-time secrets, ask it to *cut a release*.
 ## Checks
 
 CI runs `ci/check_templates.py` on every pull request. It validates each `SKILL.md` (frontmatter,
-links, and that every template placeholder is explained), fills `release.yml` the way the setup
-skill describes and lints each variant with actionlint and shellcheck, and runs both Gradle
-templates in real builds to check the version code math and signing fallbacks. To run it
-locally:
+links, and that every template placeholder is explained), fills `release.yml` and
+`firebase-distribute.yml` the way the setup skill describes and lints each variant with
+actionlint and shellcheck, and runs both Gradle templates in real builds to check the version
+code math and signing fallbacks. To run it locally:
 
 ```bash
 pip install -r ci/requirements.txt   # actionlint and shellcheck, for the workflow check
