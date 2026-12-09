@@ -1,5 +1,8 @@
 # android-play-release
 
+[![Check templates](https://github.com/jeffreydecker/android-play-release/actions/workflows/check-templates.yml/badge.svg)](https://github.com/jeffreydecker/android-play-release/actions/workflows/check-templates.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Agent skills that set up and run Google Play and Firebase App Tester releases for Android apps
 on GitHub Actions.
 
@@ -21,6 +24,15 @@ Two skills:
 These skills came out of a real app's first automated release. Every failure it hit is written
 up in [troubleshooting.md](skills/play-release-setup/references/troubleshooting.md), so the setup
 can warn about each one before you run into it.
+
+## How it works
+
+```mermaid
+flowchart LR
+    mainTag["main tag v1.2"] --> check1["Version check"] --> build1["Build & sign"] --> internal["Play internal track"] --> prod["Manual promote to Production"]
+    rcTag["Release branch tag v2.0-rc.1"] --> check2["Version check"] --> build2["Build & sign"] --> closed["Play custom closed track"]
+    fbDispatch["Branch dispatch (firebase-distribute.yml)"] --> fbBuild["Build preview"] --> appTester["Firebase App Distribution (App Tester)"]
+```
 
 ## What it will never do
 
