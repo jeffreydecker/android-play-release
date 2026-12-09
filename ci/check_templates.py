@@ -195,14 +195,22 @@ WORKFLOW_VALUES = {
     "__PACKAGE_NAME__": "com.example.app",
     "__ENVIRONMENT__": "play-release",
     "__GOOGLE_SERVICES_PATH__": "app/google-services.json",
+    "__FIREBASE_GROUPS__": "internal-testers",
+    "__FIREBASE_ENVIRONMENT__": "firebase",
+    "__FIREBASE_BUILD_TASK__": "assembleProdRelease",
+    "__FIREBASE_ARTIFACT_GLOB__": "app/build/outputs/apk/prodRelease/*.apk",
+    "__DEFAULT_LOCALE__": "en-US",
 }
 PINNED_USE = re.compile(r"^\s*(?:-\s+)?uses:\s*([\w.-]+/[\w./-]+)@([0-9a-f]{40})\s+#\s*v\d")
 
 
-def render_workflow(template: str, *, environment: bool, restore: bool) -> str:
+def render_workflow(
+    template: str, *, environment: bool, restore: bool, signing: bool = True
+) -> str:
     lines = template.splitlines(keepends=True)
     out: list[str] = []
     in_restore = False
+    in_signing = False
     for line in lines:
         if "__RESTORE_FILES_BEGIN__" in line:
             in_restore = True
@@ -210,9 +218,17 @@ def render_workflow(template: str, *, environment: bool, restore: bool) -> str:
         if "__RESTORE_FILES_END__" in line:
             in_restore = False
             continue
+        if "__SIGNING_BEGIN__" in line or "__SIGNING_ENV_BEGIN__" in line:
+            in_signing = True
+            continue
+        if "__SIGNING_END__" in line or "__SIGNING_ENV_END__" in line:
+            in_signing = False
+            continue
         if in_restore and not restore:
             continue
-        if "__ENVIRONMENT__" in line and not environment:
+        if in_signing and not signing:
+            continue
+        if ("__ENVIRONMENT__" in line or "__FIREBASE_ENVIRONMENT__" in line) and not environment:
             # "delete that line and the comment above it"
             while out and out[-1].lstrip().startswith("#"):
                 out.pop()
@@ -224,18 +240,37 @@ def render_workflow(template: str, *, environment: bool, restore: bool) -> str:
     return text
 
 
-def check_workflow() -> None:
-    template_path = TEMPLATES / "release.yml"
+def check_workflow_template(
+    template_path: Path, markers: tuple[str, ...]
+) -> str:
     template = template_path.read_text(encoding="utf-8")
-
     for number, line in enumerate(template.splitlines(), start=1):
         if re.match(r"^\s*(?:-\s+)?uses:", line) and not PINNED_USE.match(line):
             fail(template_path, f"line {number}: actions must be pinned to a full commit SHA "
                                 f"with a '# vX' comment: {line.strip()}")
-
-    for marker in ("__RESTORE_FILES_BEGIN__", "__RESTORE_FILES_END__"):
+    for marker in markers:
         if template.count(marker) != 1:
             fail(template_path, f"expected exactly one {marker}")
+    return template
+
+
+def check_workflow() -> None:
+    release_path = TEMPLATES / "release.yml"
+    release_template = check_workflow_template(
+        release_path, ("__RESTORE_FILES_BEGIN__", "__RESTORE_FILES_END__")
+    )
+    firebase_path = TEMPLATES / "firebase-distribute.yml"
+    firebase_template = check_workflow_template(
+        firebase_path,
+        (
+            "__RESTORE_FILES_BEGIN__",
+            "__RESTORE_FILES_END__",
+            "__SIGNING_BEGIN__",
+            "__SIGNING_END__",
+            "__SIGNING_ENV_BEGIN__",
+            "__SIGNING_ENV_END__",
+        ),
+    )
 
     actionlint = shutil.which("actionlint")
     if actionlint is None:
@@ -251,20 +286,41 @@ def check_workflow() -> None:
         for environment in (True, False):
             for restore in (True, False):
                 name = f"release-env-{environment}-restore-{restore}.yml".lower()
-                rendered = render_workflow(template, environment=environment, restore=restore)
+                rendered = render_workflow(
+                    release_template, environment=environment, restore=restore
+                )
                 left = sorted(set(PLACEHOLDER.findall(rendered)))
                 if left:
-                    fail(template_path, f"{name}: filling it as SKILL.md describes leaves "
-                                        f"{', '.join(left)}")
+                    fail(release_path, f"{name}: filling it as SKILL.md describes leaves "
+                                       f"{', '.join(left)}")
                 if ("environment:" in rendered) != environment:
-                    fail(template_path, f"{name}: environment line handled incorrectly")
+                    fail(release_path, f"{name}: environment line handled incorrectly")
                 (workflows / name).write_text(rendered, encoding="utf-8")
+
+                for signing in (True, False):
+                    fb_name = (
+                        f"firebase-env-{environment}-restore-{restore}-signing-{signing}.yml"
+                    ).lower()
+                    fb_rendered = render_workflow(
+                        firebase_template,
+                        environment=environment,
+                        restore=restore,
+                        signing=signing,
+                    )
+                    fb_left = sorted(set(PLACEHOLDER.findall(fb_rendered)))
+                    if fb_left:
+                        fail(firebase_path, f"{fb_name}: filling it as SKILL.md describes leaves "
+                                            f"{', '.join(fb_left)}")
+                    if ("environment:" in fb_rendered) != environment:
+                        fail(firebase_path, f"{fb_name}: environment line handled incorrectly")
+                    (workflows / fb_name).write_text(fb_rendered, encoding="utf-8")
+
         files = sorted(str(p) for p in workflows.iterdir())
         result = subprocess.run([actionlint, "-no-color", "-oneline", *files], cwd=tmp,
                                 capture_output=True, text=True)
         if result.returncode != 0:
             for line in (result.stdout + result.stderr).strip().splitlines():
-                fail(template_path, f"actionlint: {line}")
+                fail("workflow", f"actionlint: {line}")
         else:
             print(f"actionlint passed on {len(files)} rendered variants")
 
@@ -279,14 +335,24 @@ ALL_PROPS = "storeFile=release.jks\nstorePassword=s\nkeyAlias=upload\nkeyPasswor
 
 # (description, versionName, versionCodeBase, expected versionCode or None for a rejection)
 VERSION_CASES = [
-    ("three-part version", "1.2.3", "0", 10203),
-    ("two-part version", "2.5", "0", 20500),
-    ("non-zero base", "1.0", "1000000", 1010000),
-    ("largest minor and patch", "3.99.99", "0", 39999),
+    ("three-part version", "1.2.3", "0", 1_020_399),
+    ("two-part version", "2.5", "0", 2_050_099),
+    ("non-zero base", "1.0", "10000000", 11_000_099),
+    ("largest minor and patch", "3.99.99", "0", 3_999_999),
+    ("alpha pre-release", "2.0-alpha.1", "0", 2_000_001),
+    ("beta pre-release", "2.0.1-beta.5", "0", 2_000_135),
+    ("rc pre-release", "2.0-rc.1", "0", 2_000_061),
+    ("largest rc pre-release", "2.0-rc.38", "0", 2_000_098),
     ("four parts are rejected", "1.2.3.4", "0", None),
-    ("non-numeric parts are rejected", "1.2-beta", "0", None),
+    ("bare pre-release without number is rejected", "1.2-beta", "0", None),
+    ("zero pre-release number is rejected", "2.0-rc.0", "0", None),
+    ("alpha above 30 is rejected", "2.0-alpha.31", "0", None),
+    ("beta above 30 is rejected", "2.0-beta.31", "0", None),
+    ("rc above 38 is rejected", "2.0-rc.39", "0", None),
+    ("unknown pre-release channel is rejected", "2.0-preview.1", "0", None),
     ("minor of 100 is rejected", "1.100", "0", None),
     ("patch of 100 is rejected", "1.0.100", "0", None),
+    ("overflow past Play ceiling is rejected", "2100.0", "0", None),
 ]
 
 # (description, keystore.properties contents or None, environment, expected hasReleaseSigning)

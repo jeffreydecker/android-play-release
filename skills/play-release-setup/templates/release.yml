@@ -30,20 +30,33 @@ jobs:
       # service account key, and a moved tag would run someone else's code with both.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history, so the next step can find the tagged commit on the default branch.
+          # Full history, so the next step can verify branch ancestry for stable and pre-release tags.
           fetch-depth: 0
           # The upload action runs in this job; leave no token in .git/config for it.
           persist-credentials: false
 
-      # Catches a tag on a branch that was never merged, before any secret touches the disk.
-      # It guards against mistakes, not attackers: a tagged commit brings its own copy of this
-      # file. Restricting who can create v* tags is what stops those.
-      - name: Verify the tagged commit is on the default branch
+      # Catches a tag on an unmerged or unpushed branch before any secret touches the disk.
+      # Stable tags (v1.2, v1.2.3) must live on the default branch; pre-release tags
+      # (v2.0-alpha.1, v2.0-beta.1, v2.0-rc.1) may live on any pushed branch (such as v2 or
+      # release/2.0). This guards against mistakes, not attackers: a tagged commit brings its own
+      # copy of this file. Restricting who can create v* tags is what stops those.
+      - name: Verify the tag and branch
         env:
+          TAG_NAME: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
-            echo "::error::$GITHUB_REF_NAME points at a commit that is not on $DEFAULT_BRANCH. Tag the merged version bump."
+          if [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
+              echo "::error::$TAG_NAME points at a commit that is not on $DEFAULT_BRANCH. Tag the merged version bump."
+              exit 1
+            fi
+          elif [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            if ! git for-each-ref --contains="$GITHUB_SHA" --format='%(refname)' refs/remotes/origin/ | grep -qv '^refs/remotes/origin/HEAD$'; then
+              echo "::error::$TAG_NAME points at a commit that is not on any pushed branch on origin. Push the branch before tagging."
+              exit 1
+            fi
+          else
+            echo "::error::Tag $TAG_NAME must match vMAJOR.MINOR[.PATCH][-(alpha|beta|rc).N]."
             exit 1
           fi
 

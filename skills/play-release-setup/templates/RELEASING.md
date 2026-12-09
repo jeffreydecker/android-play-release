@@ -28,9 +28,12 @@ version bump PR ──merge──▶ default branch ──tag v1.2──▶ .git
 ```
 
 **The version lives in the build file.** `appVersionName` is the only version literal.
-`versionCode` is derived from it - `1.2.3` becomes `versionCodeBase + 10203` - so the two cannot
-drift apart. The build fails if the name is not `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`, or if
-minor or patch reaches 100. CI refuses to build a tag that disagrees with the build file.
+`versionCode` is derived from it - `1.2.3` becomes `versionCodeBase + 1020399`, and `2.0-rc.1`
+becomes `versionCodeBase + 2000061` - so the two cannot drift apart. Stable releases use
+`MAJOR.MINOR` or `MAJOR.MINOR.PATCH` (slot `99`), while pre-releases use
+`-(alpha|beta|rc).N` (`alpha.1..30` → slots `1..30`, `beta.1..30` → `31..60`, `rc.1..38` →
+`61..98`). Minor and patch must stay under 100. CI refuses to build a tag that disagrees with the
+build file.
 
 Because the version belongs to the commit rather than to the CI run, a failed run consumes
 nothing: re-run it and it is an exact retry. Any tag rebuilds to the same version locally.
@@ -61,6 +64,12 @@ Someone who has opted into internal testing does not get closed-track builds, so
 on one track. Closed-track releases may wait for Play's review. Production and open testing are
 refused. To give an already uploaded build to another group, promote it in Play Console instead
 of re-tagging; its versionCode cannot be uploaded again.
+
+Pre-release tags (`v2.0-alpha.1`, `v2.0-beta.1`, `v2.0-rc.1`) may be cut from any pushed
+branch (such as `v2` or `release/2.0`) targeting a closed track in `distribution/tracks`,
+leaving the default branch and `internal` free for hotfixes. Keep default-branch hotfix smoke
+testers off a higher-versioned pre-release track, since Play always delivers the highest
+`versionCode` across tracks a user belongs to.
 
 **Deobfuscation:** the R8 mapping travels inside the bundle, and Play extracts it. Nothing to
 upload separately.
@@ -140,3 +149,40 @@ keyPassword=...
 
 Then `./gradlew __MODULE_PATH__:__BUNDLE_TASK__`. A local build of a tagged commit carries the same
 version as CI's.
+
+<!-- __FIREBASE_BEGIN__ -->
+## Branch builds with Firebase App Distribution
+
+For rapid testing from any branch without burning Play `versionCode`s or waiting on Play review,
+run `.github/workflows/firebase-distribute.yml`:
+
+```bash
+gh workflow run firebase-distribute.yml --ref <branch> \
+  -f groups="__FIREBASE_GROUPS__" \
+  -f release_notes="What changed for testers"
+```
+
+Testers install Google's **Firebase App Tester** app once (after accepting their first invite
+email) and receive update notifications there. See the setup skill's
+`references/firebase-app-distribution.md` for Firebase Console and service account steps.
+
+<!-- __FIREBASE_ENVIRONMENT_BEGIN__ -->
+Create the `__FIREBASE_ENVIRONMENT__` environment before setting Firebase secrets so branch
+builds stay isolated from Play release credentials:
+
+```bash
+gh api -X PUT repos/__REPO__/environments/__FIREBASE_ENVIRONMENT__ \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=false'
+```
+<!-- __FIREBASE_ENVIRONMENT_END__ -->
+
+Set the Firebase secrets (plus any signing or restored-file secrets the workflow uses):
+
+```bash
+gh secret set FIREBASE_SERVICE_ACCOUNT_JSON __FIREBASE_SECRET_FLAGS__ < /path/to/firebase-service-account.json
+gh secret set FIREBASE_APP_ID __FIREBASE_SECRET_FLAGS__
+__FIREBASE_SIGNING_SECRET_LINES__
+__FIREBASE_FILE_SECRET_LINES__
+```
+<!-- __FIREBASE_END__ -->

@@ -68,6 +68,15 @@ The tag is on a branch that was never merged, or on a commit that has since been
 Nothing secret was restored and nothing was built. Delete the tag, and re-tag the version bump's
 commit on the default branch.
 
+**`vX.Y-rc.N points at a commit that is not on any pushed branch on origin`**
+You tagged a local pre-release commit before pushing the branch (or after rewriting it). Push
+the branch first, delete and recreate the tag on the pushed commit, and push the tag again.
+
+**`Tag vX.Y must match vMAJOR.MINOR[.PATCH][-(alpha|beta|rc).N]`**
+The tag name does not match the supported stable or pre-release format (`alpha.1..30`,
+`beta.1..30`, or `rc.1..38`, with minor and patch under 100). Delete the tag and re-tag with a
+valid version.
+
 **`Tag vX.Y does not match appVersionName`**
 The bump PR is not merged, or a commit that predates it got tagged. Delete the tag
 (`git push origin :refs/tags/vX.Y && git tag -d vX.Y`), confirm the default branch has the bump,
@@ -133,6 +142,29 @@ changes**.
 
 **Release notes are missing**
 The release went out by hand. Notes reach Play only through the workflow's `whatsNewDirectory`.
+
+## Firebase App Distribution
+
+**`403` / `Caller does not have permission` during Firebase upload**
+Either `FIREBASE_SERVICE_ACCOUNT_JSON` lacks the **`Firebase App Distribution Admin`** IAM role
+on the Firebase project, or the Firebase App Distribution API
+(`firebaseappdistribution.googleapis.com`) is not enabled in Google Cloud. Check both in
+`firebase-app-distribution.md`, then re-run the workflow.
+
+**Unknown group / invalid tester group**
+`--groups` expects the group **alias** (slug) shown in Firebase Console under **App
+Distribution → Testers & Groups**, not the display name.
+
+**AAB upload fails because Firebase is not linked to Google Play**
+App Bundles require linking the Firebase project to Google Play under **Project Settings →
+Integrations → Google Play**, matching the Play package name, and having at least one release on
+Play. If you only want branch testing (or a separate preview `applicationIdSuffix`), configure
+`firebase-distribute.yml` to build an APK (`assemble<Variant>`) instead.
+
+**`App not installed` / signature conflict on a tester's phone**
+Installing an APK signed with a preview or debug key over a Play-installed build fails when both
+use the same `applicationId`. Either uninstall the Play build first, or configure a preview
+flavor/build type with `applicationIdSuffix` (such as `.beta`) so both install side by side.
 
 ## Local gotchas
 
